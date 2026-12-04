@@ -1,383 +1,92 @@
-package com.example.data.remote
+name: Build Covenant Connect APK
 
-import com.example.data.model.Gender
-import com.example.data.model.MemberProfile
-import com.example.data.model.RelationshipIntent
-import com.squareup.moshi.Moshi
-import com.squareup.moshi.kotlin.reflect.KotlinJsonAdapterFactory
-import okhttp3.OkHttpClient
-import okhttp3.logging.HttpLoggingInterceptor
-import retrofit2.Retrofit
-import retrofit2.converter.moshi.MoshiConverterFactory
-import java.util.concurrent.TimeUnit
+"on":
+  workflow_dispatch:
+  push:
 
-sealed class SupabaseResult<out T> {
-    data class Success<T>(val data: T) : SupabaseResult<T>()
-    data object NotConfigured : SupabaseResult<Nothing>()
-    data class Error(val message: String) : SupabaseResult<Nothing>()
-}
+permissions:
+  contents: read
 
-class SupabaseRepository {
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
 
-    private val moshi: Moshi by lazy {
-        Moshi.Builder()
-            .addLast(KotlinJsonAdapterFactory())
-            .build()
-    }
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v4
 
-    private val okHttpClient: OkHttpClient by lazy {
-        val logging = HttpLoggingInterceptor().apply {
-            level = HttpLoggingInterceptor.Level.BASIC
-        }
+      - name: Set up Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
 
-        OkHttpClient.Builder()
-            .addInterceptor(logging)
-            .connectTimeout(15, TimeUnit.SECONDS)
-            .readTimeout(15, TimeUnit.SECONDS)
-            .build()
-    }
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '9.3.1'
 
-    private val apiService: SupabaseApiService? by lazy {
-        if (!SupabaseConfig.isConfigured) {
-            null
-        } else {
-            Retrofit.Builder()
-                .baseUrl("${SupabaseConfig.supabaseUrl}/")
-                .client(okHttpClient)
-                .addConverterFactory(MoshiConverterFactory.create(moshi))
-                .build()
-                .create(SupabaseApiService::class.java)
-        }
-    }
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v4
+        with:
+          packages: 'platforms;android-36 build-tools;36.0.0 platform-tools'
 
-    private var activeAccessToken: String? = null
-    private var activeUserId: String? = null
+      - name: Extract project
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/covenant-source"
 
-    fun hasLiveSession(): Boolean =
-        SupabaseConfig.isConfigured && !activeAccessToken.isNullOrBlank()
+          found=0
+          while IFS= read -r -d '' archive; do
+            if unzip -t "$archive" >/dev/null 2>&1; then
+              unzip -oq "$archive" -d "$RUNNER_TEMP/covenant-source"
+              found=1
+            fi
+          done < <(find "$GITHUB_WORKSPACE" -maxdepth 1 -type f -print0)
 
-    suspend fun signUp(
-        fullName: String,
-        email: String,
-        password: String,
-        dateOfBirth: String,
-        age: Int,
-        gender: Gender,
-        location: String,
-        denomination: String
-    ): SupabaseResult<SupabaseAuthResponse> {
+          if [ "$found" -ne 1 ]; then
+            echo "No valid project ZIP found"
+            exit 1
+          fi
 
-        val service = apiService ?: return SupabaseResult.NotConfigured
+          settings_file=$(find "$RUNNER_TEMP/covenant-source" -type f -name settings.gradle.kts -print -quit)
 
-        return try {
-            val response = service.signUp(
-                apiKey = SupabaseConfig.supabaseAnonKey,
-                body = SupabaseAuthRequest(
-                    email = email,
-                    password = password,
-                    data = mapOf(
-                        "full_name" to fullName,
-                        "display_name" to fullName,
-                        "date_of_birth" to dateOfBirth,
-                        "gender" to gender.label,
-                        "location" to location,
-                        "denomination" to denomination
-                    )
-                )
-            )
+          if [ -z "$settings_file" ]; then
+            echo "Project settings file not found"
+            exit 1
+          fi
 
-            if (response.isSuccessful && response.body() != null) {
-                val authBody = response.body()!!
+          PROJECT_DIR=$(dirname "$settings_file")
 
-                activeAccessToken = authBody.accessToken
-                activeUserId = authBody.user?.id
+          if [ ! -d "$PROJECT_DIR/app" ]; then
+            echo "Android app module not found"
+            exit 1
+          fi
 
-                if (!authBody.accessToken.isNullOrBlank() &&
-                    authBody.user?.id != null
-                ) {
-                    service.upsertProfile(
-                        apiKey = SupabaseConfig.supabaseAnonKey,
-                        bearerToken = "Bearer ${authBody.accessToken}",
-                        profile = ProfileDto(
-                            id = authBody.user.id,
-                            fullName = fullName,
-                            displayName = fullName,
-                            email = email,
-                            dateOfBirth = dateOfBirth,
-                            age = age,
-                            gender = gender.label,
-                            location = location,
-                            denomination = denomination,
-                            relationshipIntent =
-                                RelationshipIntent.MARRIAGE_MINDED.label,
-                            emailVerified =
-                                authBody.user.emailConfirmedAt != null
-                        )
-                    )
-                }
+          echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
 
-                SupabaseResult.Success(authBody)
-            } else {
-                SupabaseResult.Error(
-                    "Sign up could not be completed (${response.code()}). " +
-                        "Please verify your email or Supabase Auth settings."
-                )
-            }
-        } catch (e: Exception) {
-            SupabaseResult.Error(
-                "Network error while reaching Supabase: " +
-                    (e.localizedMessage ?: "Unknown error")
-            )
-        }
-    }
+      - name: Create temporary debug signing key
+        run: |
+          keytool -genkeypair -v \
+            -keystore "$PROJECT_DIR/debug.keystore" \
+            -storepass android \
+            -alias androiddebugkey \
+            -keypass android \
+            -keyalg RSA \
+            -keysize 2048 \
+            -validity 10000 \
+            -dname "CN=Android Debug,O=Android,C=US"
 
-    suspend fun signIn(
-        email: String,
-        password: String
-    ): SupabaseResult<SupabaseAuthResponse> {
+      - name: Build debug APK
+        run: |
+          gradle -p "$PROJECT_DIR" --no-daemon assembleDebug --stacktrace
 
-        val service = apiService ?: return SupabaseResult.NotConfigured
-
-        return try {
-            val response = service.signInWithPassword(
-                apiKey = SupabaseConfig.supabaseAnonKey,
-                body = SupabaseAuthRequest(
-                    email = email,
-                    password = password
-                )
-            )
-
-            if (response.isSuccessful && response.body() != null) {
-                val authBody = response.body()!!
-
-                activeAccessToken = authBody.accessToken
-                activeUserId = authBody.user?.id
-
-                SupabaseResult.Success(authBody)
-            } else {
-                SupabaseResult.Error(
-                    "Sign in failed (${response.code()}). " +
-                        "Check your credentials or confirm your email."
-                )
-            }
-        } catch (e: Exception) {
-            SupabaseResult.Error(
-                "Unable to connect to Supabase: " +
-                    (e.localizedMessage ?: "Network unavailable")
-            )
-        }
-    }
-
-    suspend fun resendVerificationEmail(
-        email: String
-    ): SupabaseResult<Unit> {
-
-        val service = apiService ?: return SupabaseResult.NotConfigured
-
-        return try {
-            val response = service.resendVerification(
-                apiKey = SupabaseConfig.supabaseAnonKey,
-                body = SupabaseResendRequest(email = email)
-            )
-
-            if (response.isSuccessful) {
-                SupabaseResult.Success(Unit)
-            } else {
-                SupabaseResult.Error(
-                    "Could not resend verification email (${response.code()})."
-                )
-            }
-        } catch (e: Exception) {
-            SupabaseResult.Error(
-                "Unable to reach Supabase: " +
-                    (e.localizedMessage ?: "Unknown error")
-            )
-        }
-    }
-
-    // Retrieves the profile belonging to the currently signed-in user.
-    suspend fun fetchMyProfile(): SupabaseResult<MemberProfile> {
-
-        val service = apiService ?: return SupabaseResult.NotConfigured
-        val token = activeAccessToken
-            ?: return SupabaseResult.Error("No active Supabase session.")
-        val userId = activeUserId
-            ?: return SupabaseResult.Error("User ID is unavailable.")
-
-        return try {
-            val response = service.getProfileById(
-                apiKey = SupabaseConfig.supabaseAnonKey,
-                bearerToken = "Bearer $token",
-                idEqFilter = "eq.$userId"
-            )
-
-            if (response.isSuccessful) {
-                val profileDto = response.body()?.firstOrNull()
-
-                if (profileDto != null) {
-                    SupabaseResult.Success(mapProfile(profileDto))
-                } else {
-                    SupabaseResult.Error(
-                        "Your profile was not found in Supabase."
-                    )
-                }
-            } else {
-                SupabaseResult.Error(
-                    "Could not load your profile (${response.code()})."
-                )
-            }
-        } catch (e: Exception) {
-            SupabaseResult.Error(
-                "Network error loading your profile: " +
-                    (e.localizedMessage ?: "Unknown")
-            )
-        }
-    }
-
-    suspend fun fetchLiveProfiles(): SupabaseResult<List<MemberProfile>> {
-
-        val service = apiService ?: return SupabaseResult.NotConfigured
-        val token = activeAccessToken
-            ?: return SupabaseResult.Error("No active Supabase session.")
-
-        return try {
-            val response = service.getProfiles(
-                apiKey = SupabaseConfig.supabaseAnonKey,
-                bearerToken = "Bearer $token"
-            )
-
-            if (response.isSuccessful) {
-                val mapped = response.body()
-                    .orEmpty()
-                    .map { dto -> mapProfile(dto) }
-
-                SupabaseResult.Success(mapped)
-            } else {
-                SupabaseResult.Error(
-                    "Could not load profiles (${response.code()})."
-                )
-            }
-        } catch (e: Exception) {
-            SupabaseResult.Error(
-                "Network error loading profiles: " +
-                    (e.localizedMessage ?: "Unknown")
-            )
-        }
-    }
-
-    private fun mapProfile(dto: ProfileDto): MemberProfile {
-
-        val resolvedName = dto.fullName
-            .ifBlank { dto.displayName.orEmpty() }
-            .ifBlank { "Covenant Connect Member" }
-
-        return MemberProfile(
-            id = dto.id,
-            fullName = resolvedName,
-            email = dto.email.orEmpty(),
-            dateOfBirth = dto.dateOfBirth ?: "1998-01-01",
-            age = dto.age ?: 26,
-            gender = if (
-                dto.gender.equals("Male", ignoreCase = true)
-            ) {
-                Gender.MALE
-            } else {
-                Gender.FEMALE
-            },
-            location = dto.location ?: "Location private",
-            denomination = dto.denomination ?: "Non-Denominational",
-            occupation = dto.occupation ?: "Member",
-            education = dto.education ?: "Not listed",
-            bio = dto.bio ?: "",
-            relationshipIntent = RelationshipIntent.entries.find {
-                it.label.equals(
-                    dto.relationshipIntent,
-                    ignoreCase = true
-                )
-            } ?: RelationshipIntent.MARRIAGE_MINDED,
-            faithAndValues = dto.faithValues.orEmpty(),
-            favoriteVerse = dto.favoriteVerse.orEmpty(),
-            avatarUrl = dto.avatarUrl,
-            emailVerified = dto.emailVerified ?: false,
-            isSampleProfile = false
-        )
-    }
-
-    suspend fun sendLiveConnectionRequest(
-        senderId: String,
-        receiverId: String,
-        note: String
-    ): SupabaseResult<Unit> {
-
-        val service = apiService ?: return SupabaseResult.NotConfigured
-        val token = activeAccessToken
-            ?: return SupabaseResult.Error("Sign in required.")
-
-        return try {
-            val response = service.createConnectionRequest(
-                apiKey = SupabaseConfig.supabaseAnonKey,
-                bearerToken = "Bearer $token",
-                request = ConnectionRequestDto(
-                    senderId = senderId,
-                    receiverId = receiverId,
-                    status = "pending",
-                    note = note
-                )
-            )
-
-            if (response.isSuccessful) {
-                SupabaseResult.Success(Unit)
-            } else {
-                SupabaseResult.Error(
-                    "Request failed (${response.code()})."
-                )
-            }
-        } catch (e: Exception) {
-            SupabaseResult.Error(
-                "Network error: " +
-                    (e.localizedMessage ?: "Unknown")
-            )
-        }
-    }
-
-    suspend fun sendLiveMessage(
-        matchId: String,
-        senderId: String,
-        content: String
-    ): SupabaseResult<Unit> {
-
-        val service = apiService ?: return SupabaseResult.NotConfigured
-        val token = activeAccessToken
-            ?: return SupabaseResult.Error("Sign in required.")
-
-        return try {
-            val response = service.sendMessage(
-                apiKey = SupabaseConfig.supabaseAnonKey,
-                bearerToken = "Bearer $token",
-                message = MessageDto(
-                    matchId = matchId,
-                    senderId = senderId,
-                    content = content
-                )
-            )
-
-            if (response.isSuccessful) {
-                SupabaseResult.Success(Unit)
-            } else {
-                SupabaseResult.Error(
-                    "Message send failed (${response.code()})."
-                )
-            }
-        } catch (e: Exception) {
-            SupabaseResult.Error(
-                "Network error: " +
-                    (e.localizedMessage ?: "Unknown")
-            )
-        }
-    }
-
-    fun signOut() {
-        activeAccessToken = null
-        activeUserId = null
-    }
-}
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: Covenant-Connect-APK
+          path: ${{ env.PROJECT_DIR }}/app/build/outputs/apk/debug/*.apk
+          if-no-files-found: error
+          
