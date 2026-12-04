@@ -1,6 +1,6 @@
 name: Build Covenant Connect APK
 
-on:
+"on":
   workflow_dispatch:
   push:
 
@@ -30,10 +30,7 @@ jobs:
       - name: Set up Android SDK
         uses: android-actions/setup-android@v4
         with:
-          cmdline-tools-version: '15859902'
           packages: 'platforms;android-36 build-tools;36.0.0 platform-tools'
-          accept-android-sdk-licenses: true
-          log-accepted-android-sdk-licenses: false
 
       - name: Extract project
         shell: bash
@@ -69,6 +66,18 @@ jobs:
           fi
 
           echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
+
+      - name: Create temporary debug signing key
+        run: |
+          keytool -genkeypair -v \
+            -keystore "$PROJECT_DIR/debug.keystore" \
+            -storepass android \
+            -alias androiddebugkey \
+            -keypass android \
+            -keyalg RSA \
+            -keysize 2048 \
+            -validity 10000 \
+            -dname "CN=Android Debug,O=Android,C=US"
 
       - name: Build debug APK
         run: |
