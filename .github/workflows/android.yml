@@ -1,315 +1,383 @@
 package com.example.data.remote
 
-import com.squareup.moshi.Json
-import com.squareup.moshi.JsonClass
-import retrofit2.Response
-import retrofit2.http.Body
-import retrofit2.http.GET
-import retrofit2.http.Header
-import retrofit2.http.PATCH
-import retrofit2.http.POST
-import retrofit2.http.Query
+import com.example.data.model.Gender
+import com.example.data.model.MemberProfile
+import com.example.data.model.RelationshipIntent
+import com.squareup.moshi.Moshi
+import com.squareup.moshi.kotlin.reflect.KotlinJsonAdapterFactory
+import okhttp3.OkHttpClient
+import okhttp3.logging.HttpLoggingInterceptor
+import retrofit2.Retrofit
+import retrofit2.converter.moshi.MoshiConverterFactory
+import java.util.concurrent.TimeUnit
 
-// ==========================================
-// AUTHENTICATION MODELS
-// ==========================================
+sealed class SupabaseResult<out T> {
+    data class Success<T>(val data: T) : SupabaseResult<T>()
+    data object NotConfigured : SupabaseResult<Nothing>()
+    data class Error(val message: String) : SupabaseResult<Nothing>()
+}
 
-@JsonClass(generateAdapter = true)
-data class SupabaseAuthRequest(
-    val email: String,
-    val password: String,
-    val data: Map<String, String>? = null
-)
+class SupabaseRepository {
 
-@JsonClass(generateAdapter = true)
-data class SupabaseResendRequest(
-    val type: String = "signup",
-    val email: String
-)
+    private val moshi: Moshi by lazy {
+        Moshi.Builder()
+            .addLast(KotlinJsonAdapterFactory())
+            .build()
+    }
 
-@JsonClass(generateAdapter = true)
-data class SupabaseUserDto(
-    val id: String,
-    val email: String? = null,
-    @Json(name = "email_confirmed_at")
-    val emailConfirmedAt: String? = null
-)
+    private val okHttpClient: OkHttpClient by lazy {
+        val logging = HttpLoggingInterceptor().apply {
+            level = HttpLoggingInterceptor.Level.BASIC
+        }
 
-@JsonClass(generateAdapter = true)
-data class SupabaseAuthResponse(
-    @Json(name = "access_token")
-    val accessToken: String? = null,
-    @Json(name = "refresh_token")
-    val refreshToken: String? = null,
-    val user: SupabaseUserDto? = null
-)
+        OkHttpClient.Builder()
+            .addInterceptor(logging)
+            .connectTimeout(15, TimeUnit.SECONDS)
+            .readTimeout(15, TimeUnit.SECONDS)
+            .build()
+    }
 
+    private val apiService: SupabaseApiService? by lazy {
+        if (!SupabaseConfig.isConfigured) {
+            null
+        } else {
+            Retrofit.Builder()
+                .baseUrl("${SupabaseConfig.supabaseUrl}/")
+                .client(okHttpClient)
+                .addConverterFactory(MoshiConverterFactory.create(moshi))
+                .build()
+                .create(SupabaseApiService::class.java)
+        }
+    }
 
-// ==========================================
-// PROFILE MODEL
-// ==========================================
+    private var activeAccessToken: String? = null
+    private var activeUserId: String? = null
 
-@JsonClass(generateAdapter = true)
-data class ProfileDto(
-    val id: String,
+    fun hasLiveSession(): Boolean =
+        SupabaseConfig.isConfigured && !activeAccessToken.isNullOrBlank()
 
-    @Json(name = "full_name")
-    val fullName: String = "",
-
-    @Json(name = "display_name")
-    val displayName: String? = null,
-
-    val email: String? = null,
-
-    @Json(name = "date_of_birth")
-    val dateOfBirth: String? = null,
-
-    val age: Int? = null,
-    val gender: String? = null,
-    val location: String? = null,
-    val denomination: String? = null,
-    val occupation: String? = null,
-    val education: String? = null,
-    val bio: String? = null,
-
-    @Json(name = "relationship_intent")
-    val relationshipIntent: String? = null,
-
-    @Json(name = "faith_values")
-    val faithValues: List<String>? = null,
-
-    @Json(name = "favorite_verse")
-    val favoriteVerse: String? = null,
-
-    @Json(name = "avatar_url")
-    val avatarUrl: String? = null,
-
-    @Json(name = "email_verified")
-    val emailVerified: Boolean? = null
-)
-
-
-// ==========================================
-// CONNECTION REQUEST MODEL
-// ==========================================
-
-@JsonClass(generateAdapter = true)
-data class ConnectionRequestDto(
-    val id: String? = null,
-
-    @Json(name = "sender_id")
-    val senderId: String,
-
-    @Json(name = "receiver_id")
-    val receiverId: String,
-
-    val status: String = "pending",
-    val note: String? = null,
-
-    @Json(name = "created_at")
-    val createdAt: String? = null
-)
-
-
-// ==========================================
-// MATCH MODEL
-// Actual database columns: user1_id, user2_id
-// ==========================================
-
-@JsonClass(generateAdapter = true)
-data class MatchDto(
-    val id: String? = null,
-
-    @Json(name = "user1_id")
-    val userOneId: String,
-
-    @Json(name = "user2_id")
-    val userTwoId: String,
-
-    val status: String? = null,
-
-    @Json(name = "created_at")
-    val createdAt: String? = null
-)
-
-
-// ==========================================
-// MESSAGE MODEL
-// ==========================================
-
-@JsonClass(generateAdapter = true)
-data class MessageDto(
-    val id: String? = null,
-
-    @Json(name = "match_id")
-    val matchId: String,
-
-    @Json(name = "sender_id")
-    val senderId: String,
-
-    val content: String,
-
-    @Json(name = "created_at")
-    val createdAt: String? = null
-)
-
-
-// ==========================================
-// NOTIFICATION MODEL
-// ==========================================
-
-@JsonClass(generateAdapter = true)
-data class NotificationDto(
-    val id: String? = null,
-
-    @Json(name = "user_id")
-    val userId: String,
-
-    val type: String,
-    val title: String,
-    val body: String,
-
-    @Json(name = "is_read")
-    val isRead: Boolean = false,
-
-    @Json(name = "created_at")
-    val createdAt: String? = null
-)
-
-
-// ==========================================
-// SUPABASE API SERVICE
-// ==========================================
-
-interface SupabaseApiService {
-
-    // AUTHENTICATION
-
-    @POST("auth/v1/signup")
     suspend fun signUp(
-        @Header("apikey") apiKey: String,
-        @Body body: SupabaseAuthRequest
-    ): Response<SupabaseAuthResponse>
+        fullName: String,
+        email: String,
+        password: String,
+        dateOfBirth: String,
+        age: Int,
+        gender: Gender,
+        location: String,
+        denomination: String
+    ): SupabaseResult<SupabaseAuthResponse> {
 
-    @POST("auth/v1/token?grant_type=password")
-    suspend fun signInWithPassword(
-        @Header("apikey") apiKey: String,
-        @Body body: SupabaseAuthRequest
-    ): Response<SupabaseAuthResponse>
+        val service = apiService ?: return SupabaseResult.NotConfigured
 
-    @POST("auth/v1/resend")
-    suspend fun resendVerification(
-        @Header("apikey") apiKey: String,
-        @Body body: SupabaseResendRequest
-    ): Response<Unit>
+        return try {
+            val response = service.signUp(
+                apiKey = SupabaseConfig.supabaseAnonKey,
+                body = SupabaseAuthRequest(
+                    email = email,
+                    password = password,
+                    data = mapOf(
+                        "full_name" to fullName,
+                        "display_name" to fullName,
+                        "date_of_birth" to dateOfBirth,
+                        "gender" to gender.label,
+                        "location" to location,
+                        "denomination" to denomination
+                    )
+                )
+            )
 
+            if (response.isSuccessful && response.body() != null) {
+                val authBody = response.body()!!
 
-    // PROFILES
-    // Discovery uses the safe database view.
+                activeAccessToken = authBody.accessToken
+                activeUserId = authBody.user?.id
 
-    @GET("rest/v1/discoverable_profiles?select=*")
-    suspend fun getProfiles(
-        @Header("apikey") apiKey: String,
-        @Header("Authorization") bearerToken: String
-    ): Response<List<ProfileDto>>
+                if (!authBody.accessToken.isNullOrBlank() &&
+                    authBody.user?.id != null
+                ) {
+                    service.upsertProfile(
+                        apiKey = SupabaseConfig.supabaseAnonKey,
+                        bearerToken = "Bearer ${authBody.accessToken}",
+                        profile = ProfileDto(
+                            id = authBody.user.id,
+                            fullName = fullName,
+                            displayName = fullName,
+                            email = email,
+                            dateOfBirth = dateOfBirth,
+                            age = age,
+                            gender = gender.label,
+                            location = location,
+                            denomination = denomination,
+                            relationshipIntent =
+                                RelationshipIntent.MARRIAGE_MINDED.label,
+                            emailVerified =
+                                authBody.user.emailConfirmedAt != null
+                        )
+                    )
+                }
 
-    // Fetch the authenticated user's own profile.
+                SupabaseResult.Success(authBody)
+            } else {
+                SupabaseResult.Error(
+                    "Sign up could not be completed (${response.code()}). " +
+                        "Please verify your email or Supabase Auth settings."
+                )
+            }
+        } catch (e: Exception) {
+            SupabaseResult.Error(
+                "Network error while reaching Supabase: " +
+                    (e.localizedMessage ?: "Unknown error")
+            )
+        }
+    }
 
-    @GET("rest/v1/profiles?select=*")
-    suspend fun getProfileById(
-        @Header("apikey") apiKey: String,
-        @Header("Authorization") bearerToken: String,
-        @Query("id") idEqFilter: String
-    ): Response<List<ProfileDto>>
+    suspend fun signIn(
+        email: String,
+        password: String
+    ): SupabaseResult<SupabaseAuthResponse> {
 
-    // Create or update a profile.
+        val service = apiService ?: return SupabaseResult.NotConfigured
 
-    @POST("rest/v1/profiles")
-    suspend fun upsertProfile(
-        @Header("apikey") apiKey: String,
-        @Header("Authorization") bearerToken: String,
-        @Header("Prefer") prefer: String =
-            "resolution=merge-duplicates,return=representation",
-        @Body profile: ProfileDto
-    ): Response<List<ProfileDto>>
+        return try {
+            val response = service.signInWithPassword(
+                apiKey = SupabaseConfig.supabaseAnonKey,
+                body = SupabaseAuthRequest(
+                    email = email,
+                    password = password
+                )
+            )
 
+            if (response.isSuccessful && response.body() != null) {
+                val authBody = response.body()!!
 
-    // CONNECTION REQUESTS
+                activeAccessToken = authBody.accessToken
+                activeUserId = authBody.user?.id
 
-    @GET("rest/v1/connection_requests?select=*")
-    suspend fun getConnectionRequests(
-        @Header("apikey") apiKey: String,
-        @Header("Authorization") bearerToken: String
-    ): Response<List<ConnectionRequestDto>>
+                SupabaseResult.Success(authBody)
+            } else {
+                SupabaseResult.Error(
+                    "Sign in failed (${response.code()}). " +
+                        "Check your credentials or confirm your email."
+                )
+            }
+        } catch (e: Exception) {
+            SupabaseResult.Error(
+                "Unable to connect to Supabase: " +
+                    (e.localizedMessage ?: "Network unavailable")
+            )
+        }
+    }
 
-    @POST("rest/v1/connection_requests")
-    suspend fun createConnectionRequest(
-        @Header("apikey") apiKey: String,
-        @Header("Authorization") bearerToken: String,
-        @Header("Prefer") prefer: String = "return=representation",
-        @Body request: ConnectionRequestDto
-    ): Response<List<ConnectionRequestDto>>
+    suspend fun resendVerificationEmail(
+        email: String
+    ): SupabaseResult<Unit> {
 
-    @PATCH("rest/v1/connection_requests")
-    suspend fun updateConnectionRequestStatus(
-        @Header("apikey") apiKey: String,
-        @Header("Authorization") bearerToken: String,
-        @Query("id") idEqFilter: String,
-        @Body statusPatch: Map<String, String>
-    ): Response<Unit>
+        val service = apiService ?: return SupabaseResult.NotConfigured
 
+        return try {
+            val response = service.resendVerification(
+                apiKey = SupabaseConfig.supabaseAnonKey,
+                body = SupabaseResendRequest(email = email)
+            )
 
-    // MATCHES
-    // Actual columns: user1_id and user2_id.
+            if (response.isSuccessful) {
+                SupabaseResult.Success(Unit)
+            } else {
+                SupabaseResult.Error(
+                    "Could not resend verification email (${response.code()})."
+                )
+            }
+        } catch (e: Exception) {
+            SupabaseResult.Error(
+                "Unable to reach Supabase: " +
+                    (e.localizedMessage ?: "Unknown error")
+            )
+        }
+    }
 
-    @GET("rest/v1/matches?select=*")
-    suspend fun getMatches(
-        @Header("apikey") apiKey: String,
-        @Header("Authorization") bearerToken: String
-    ): Response<List<MatchDto>>
+    // Retrieves the profile belonging to the currently signed-in user.
+    suspend fun fetchMyProfile(): SupabaseResult<MemberProfile> {
 
-    @POST("rest/v1/matches")
-    suspend fun createMatch(
-        @Header("apikey") apiKey: String,
-        @Header("Authorization") bearerToken: String,
-        @Header("Prefer") prefer: String = "return=representation",
-        @Body match: MatchDto
-    ): Response<List<MatchDto>>
+        val service = apiService ?: return SupabaseResult.NotConfigured
+        val token = activeAccessToken
+            ?: return SupabaseResult.Error("No active Supabase session.")
+        val userId = activeUserId
+            ?: return SupabaseResult.Error("User ID is unavailable.")
 
+        return try {
+            val response = service.getProfileById(
+                apiKey = SupabaseConfig.supabaseAnonKey,
+                bearerToken = "Bearer $token",
+                idEqFilter = "eq.$userId"
+            )
 
-    // PRIVATE MESSAGES
+            if (response.isSuccessful) {
+                val profileDto = response.body()?.firstOrNull()
 
-    @GET("rest/v1/messages?select=*&order=created_at.asc")
-    suspend fun getMessagesForMatch(
-        @Header("apikey") apiKey: String,
-        @Header("Authorization") bearerToken: String,
-        @Query("match_id") matchIdEqFilter: String
-    ): Response<List<MessageDto>>
+                if (profileDto != null) {
+                    SupabaseResult.Success(mapProfile(profileDto))
+                } else {
+                    SupabaseResult.Error(
+                        "Your profile was not found in Supabase."
+                    )
+                }
+            } else {
+                SupabaseResult.Error(
+                    "Could not load your profile (${response.code()})."
+                )
+            }
+        } catch (e: Exception) {
+            SupabaseResult.Error(
+                "Network error loading your profile: " +
+                    (e.localizedMessage ?: "Unknown")
+            )
+        }
+    }
 
-    @POST("rest/v1/messages")
-    suspend fun sendMessage(
-        @Header("apikey") apiKey: String,
-        @Header("Authorization") bearerToken: String,
-        @Header("Prefer") prefer: String = "return=representation",
-        @Body message: MessageDto
-    ): Response<List<MessageDto>>
+    suspend fun fetchLiveProfiles(): SupabaseResult<List<MemberProfile>> {
 
+        val service = apiService ?: return SupabaseResult.NotConfigured
+        val token = activeAccessToken
+            ?: return SupabaseResult.Error("No active Supabase session.")
 
-    // NOTIFICATIONS
+        return try {
+            val response = service.getProfiles(
+                apiKey = SupabaseConfig.supabaseAnonKey,
+                bearerToken = "Bearer $token"
+            )
 
-    @GET("rest/v1/notifications?select=*&order=created_at.desc")
-    suspend fun getNotifications(
-        @Header("apikey") apiKey: String,
-        @Header("Authorization") bearerToken: String,
-        @Query("user_id") userIdEqFilter: String
-    ): Response<List<NotificationDto>>
+            if (response.isSuccessful) {
+                val mapped = response.body()
+                    .orEmpty()
+                    .map { dto -> mapProfile(dto) }
 
-    @PATCH("rest/v1/notifications")
-    suspend fun markAllNotificationsRead(
-        @Header("apikey") apiKey: String,
-        @Header("Authorization") bearerToken: String,
-        @Query("user_id") userIdEqFilter: String,
-        @Body patch: Map<String, Boolean> =
-            mapOf("is_read" to true)
-    ): Response<Unit>
+                SupabaseResult.Success(mapped)
+            } else {
+                SupabaseResult.Error(
+                    "Could not load profiles (${response.code()})."
+                )
+            }
+        } catch (e: Exception) {
+            SupabaseResult.Error(
+                "Network error loading profiles: " +
+                    (e.localizedMessage ?: "Unknown")
+            )
+        }
+    }
+
+    private fun mapProfile(dto: ProfileDto): MemberProfile {
+
+        val resolvedName = dto.fullName
+            .ifBlank { dto.displayName.orEmpty() }
+            .ifBlank { "Covenant Connect Member" }
+
+        return MemberProfile(
+            id = dto.id,
+            fullName = resolvedName,
+            email = dto.email.orEmpty(),
+            dateOfBirth = dto.dateOfBirth ?: "1998-01-01",
+            age = dto.age ?: 26,
+            gender = if (
+                dto.gender.equals("Male", ignoreCase = true)
+            ) {
+                Gender.MALE
+            } else {
+                Gender.FEMALE
+            },
+            location = dto.location ?: "Location private",
+            denomination = dto.denomination ?: "Non-Denominational",
+            occupation = dto.occupation ?: "Member",
+            education = dto.education ?: "Not listed",
+            bio = dto.bio ?: "",
+            relationshipIntent = RelationshipIntent.entries.find {
+                it.label.equals(
+                    dto.relationshipIntent,
+                    ignoreCase = true
+                )
+            } ?: RelationshipIntent.MARRIAGE_MINDED,
+            faithAndValues = dto.faithValues.orEmpty(),
+            favoriteVerse = dto.favoriteVerse.orEmpty(),
+            avatarUrl = dto.avatarUrl,
+            emailVerified = dto.emailVerified ?: false,
+            isSampleProfile = false
+        )
+    }
+
+    suspend fun sendLiveConnectionRequest(
+        senderId: String,
+        receiverId: String,
+        note: String
+    ): SupabaseResult<Unit> {
+
+        val service = apiService ?: return SupabaseResult.NotConfigured
+        val token = activeAccessToken
+            ?: return SupabaseResult.Error("Sign in required.")
+
+        return try {
+            val response = service.createConnectionRequest(
+                apiKey = SupabaseConfig.supabaseAnonKey,
+                bearerToken = "Bearer $token",
+                request = ConnectionRequestDto(
+                    senderId = senderId,
+                    receiverId = receiverId,
+                    status = "pending",
+                    note = note
+                )
+            )
+
+            if (response.isSuccessful) {
+                SupabaseResult.Success(Unit)
+            } else {
+                SupabaseResult.Error(
+                    "Request failed (${response.code()})."
+                )
+            }
+        } catch (e: Exception) {
+            SupabaseResult.Error(
+                "Network error: " +
+                    (e.localizedMessage ?: "Unknown")
+            )
+        }
+    }
+
+    suspend fun sendLiveMessage(
+        matchId: String,
+        senderId: String,
+        content: String
+    ): SupabaseResult<Unit> {
+
+        val service = apiService ?: return SupabaseResult.NotConfigured
+        val token = activeAccessToken
+            ?: return SupabaseResult.Error("Sign in required.")
+
+        return try {
+            val response = service.sendMessage(
+                apiKey = SupabaseConfig.supabaseAnonKey,
+                bearerToken = "Bearer $token",
+                message = MessageDto(
+                    matchId = matchId,
+                    senderId = senderId,
+                    content = content
+                )
+            )
+
+            if (response.isSuccessful) {
+                SupabaseResult.Success(Unit)
+            } else {
+                SupabaseResult.Error(
+                    "Message send failed (${response.code()})."
+                )
+            }
+        } catch (e: Exception) {
+            SupabaseResult.Error(
+                "Network error: " +
+                    (e.localizedMessage ?: "Unknown")
+            )
+        }
+    }
+
+    fun signOut() {
+        activeAccessToken = null
+        activeUserId = null
+    }
 }
